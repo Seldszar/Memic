@@ -30,18 +30,57 @@ All regular files directly inside the input directory are used as clips. Subdire
 
 ## Options
 
-| Flag         | Default                | Description                                                  |
-|--------------|------------------------|--------------------------------------------------------------|
-| `input`      | `sounds`               | Directory containing sound files                             |
-| `seed`       | Current Unix timestamp | Random seed for reproducibility                              |
-| `delay[lo]`  | `60`                   | Minimum delay between sounds, in seconds                     |
-| `delay[hi]`  | `120`                  | Maximum delay between sounds, in seconds                     |
-| `pan[lo]`    | `0`                    | Minimum stereo pan (`-1` = left, `1` = right)                |
-| `pan[hi]`    | `0`                    | Maximum stereo pan (`-1` = left, `1` = right)                |
-| `pitch[lo]`  | `0.5`                  | Minimum pitch (`< 1` = slower/deeper, `> 1` = faster/higher) |
-| `pitch[hi]`  | `2`                    | Maximum pitch (`< 1` = slower/deeper, `> 1` = faster/higher) |
-| `volume[lo]` | `1`                    | Minimum volume (`1` = 100%)                                  |
-| `volume[hi]` | `1`                    | Maximum volume (`1` = 100%)                                  |
+| Flag              | Default                | Description                                                  |
+|-------------------|------------------------|--------------------------------------------------------------|
+| `seed`            | Current Unix timestamp | Random seed for reproducibility                              |
+| `sounds`          | `sounds`               | Directory containing sound files                             |
+| `scripts`         | `scripts`              | Directory containing script files                            |
+| `delay[lo]`       | `60`                   | Minimum delay between sounds, in seconds                     |
+| `delay[hi]`       | `120`                  | Maximum delay between sounds, in seconds                     |
+| `timeout`         | `30`                   | Grace period after a clip's source ends, in seconds          |
+
+## Lua scripting
+
+Playback is driven by a Lua script loaded from a specified folder (`scripts` by default). It is loaded once per clip, before playback starts. If the file is missing or fails to load, no sound is played for that clip.
+
+All standard Lua libraries are available. At load time, the script has access to a `sound` object:
+
+| Method                          | Description                                                               |
+|---------------------------------|---------------------------------------------------------------------------|
+| `sound:set_pan(value)`          | Stereo pan (`-1` = left, `1` = right).                                    |
+| `sound:set_pitch(value)`        | Playback rate (`< 1` = slower/deeper, `> 1` = faster/higher).             |
+| `sound:set_volume(value)`       | Volume multiplier (`1` = 100%).                                           |
+| `sound:add_delay(delay, decay)` | Adds an echo node. `delay` is in seconds, `decay` is the feedback amount. |
+
+Optional global callbacks are looked up when the script loads:
+
+| Callback   | When it runs                                                  | Arguments                                          |
+|------------|---------------------------------------------------------------|----------------------------------------------------|
+| `OnBegin`  | Once, immediately after playback begins                       | `length` (total source length in PCM frames)       |
+| `OnUpdate` | Roughly every 20 ms while the source is playing               | `progress` (0..1), `cursor`, `length` (PCM frames) |
+| `OnEnd`    | Once, when the source ends, before the `timeout` grace period | `length` (total source length in PCM frames)       |
+
+Callbacks are captured when the script loads, so redefining them later has no effect. `OnUpdate` is not called during the grace period after the source ends (see `timeout`), but delay/echo tails keep ringing until that period elapses.
+
+Example `script.lua`:
+
+```lua
+sound:set_pan(math.random() * 2 - 1)
+sound:set_pitch(0.8 + math.random() * 0.4)
+sound:add_delay(0.25, 0.4)
+
+function OnBegin(length)
+    sound:set_volume(0)
+end
+
+function OnUpdate(progress, cursor, length)
+    sound:set_volume(progress)
+end
+
+function OnEnd(length)
+    sound:set_volume(1)
+end
+```
 
 ## Examples
 
@@ -53,13 +92,7 @@ memic
 memic -seed 42
 
 # Specify a custom sound directory and delay range
-memic -input ./my-sounds -delay[lo]=30 -delay[hi]=60
-
-# Enable random stereo panning and keep the default pitch range
-memic -pan[lo]=-1 -pan[hi]=1
-
-# Disable pitch shifting
-memic -pitch[lo]=1 -pitch[hi]=1
+memic -sounds ./my-sounds -delay[lo]=30 -delay[hi]=60
 ```
 
 ## License
