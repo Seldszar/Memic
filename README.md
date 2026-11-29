@@ -30,18 +30,14 @@ All regular files directly inside the input directory are used as clips. Subdire
 
 ## Options
 
-| Flag         | Default                | Description                                                  |
-|--------------|------------------------|--------------------------------------------------------------|
-| `input`      | `sounds`               | Directory containing sound files                             |
-| `seed`       | Current Unix timestamp | Random seed for reproducibility                              |
-| `delay[lo]`  | `60`                   | Minimum delay between sounds, in seconds                     |
-| `delay[hi]`  | `120`                  | Maximum delay between sounds, in seconds                     |
-| `pan[lo]`    | `0`                    | Minimum stereo pan (`-1` = left, `1` = right)                |
-| `pan[hi]`    | `0`                    | Maximum stereo pan (`-1` = left, `1` = right)                |
-| `pitch[lo]`  | `0.5`                  | Minimum pitch (`< 1` = slower/deeper, `> 1` = faster/higher) |
-| `pitch[hi]`  | `2`                    | Maximum pitch (`< 1` = slower/deeper, `> 1` = faster/higher) |
-| `volume[lo]` | `1`                    | Minimum volume (`1` = 100%)                                  |
-| `volume[hi]` | `1`                    | Maximum volume (`1` = 100%)                                  |
+| Flag              | Default                | Description                                                  |
+|-------------------|------------------------|--------------------------------------------------------------|
+| `seed`            | Current Unix timestamp | Random seed for reproducibility                              |
+| `sounds`          | `sounds`               | Directory containing sound files                             |
+| `scripts`         | `scripts`              | Directory containing script files                            |
+| `delay[lo]`       | `60`                   | Minimum delay between sounds, in seconds                     |
+| `delay[hi]`       | `120`                  | Maximum delay between sounds, in seconds                     |
+| `timeout`         | `30`                   | Grace period after a clip's source ends, in seconds          |
 
 ## Examples
 
@@ -53,13 +49,7 @@ memic
 memic -seed 42
 
 # Specify a custom sound directory and delay range
-memic -input ./my-sounds -delay[lo]=30 -delay[hi]=60
-
-# Enable random stereo panning and keep the default pitch range
-memic -pan[lo]=-1 -pan[hi]=1
-
-# Disable pitch shifting
-memic -pitch[lo]=1 -pitch[hi]=1
+memic -sounds ./my-sounds -delay[lo]=30 -delay[hi]=60
 ```
 
 ## License

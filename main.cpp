@@ -3,15 +3,22 @@
 
 #include <expected>
 #include <filesystem>
+#include <future>
 #include <print>
 #include <random>
 #include <ranges>
+#include <string>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
-#include "miniaudio.h"
+#include <miniaudio.h>
+#include <sol/sol.hpp>
 
 using namespace std::chrono_literals;
+
+static ma_engine g_engine;
+static ma_sound g_sound;
 
 struct Args {
 	std::unordered_map<std::string, std::string> m;
@@ -63,28 +70,95 @@ struct Args {
 	}
 };
 
-struct Clip {
-	const std::filesystem::path& path;
-
-	const double& pan;
-	const double& pitch;
-	const double& volume;
-};
-
-static std::expected<void, std::string> play_clip(ma_engine& engine, Clip& clip) {
+struct Context {
 	ma_sound sound;
 
-	if (ma_sound_init_from_file(&engine, clip.path.string().c_str(), 0, nullptr, nullptr, &sound))
-		return std::unexpected("Failed to create sound");
+	ma_uint32 channels;
+	ma_uint32 sampleRate;
 
-	ma_sound_set_pan(&sound, clip.pan);
-	ma_sound_set_pitch(&sound, clip.pitch);
-	ma_sound_set_volume(&sound, clip.volume);
+	std::vector<std::unique_ptr<ma_delay_node>>* delayNodes;
 
-	ma_sound_start(&sound);
+	void set_pan(float value) {
+		ma_sound_set_pan(&sound, value);
+	}
 
-	while (ma_sound_is_playing(&sound))
-		std::this_thread::sleep_for(20ms);
+	void set_pitch(float value) {
+		ma_sound_set_pitch(&sound, value);
+	}
+
+	void set_volume(float value) {
+		ma_sound_set_volume(&sound, value);
+	}
+
+	void add_delay(float delay, float decay) {
+		auto delayConfig = ma_delay_node_config_init(channels, sampleRate, delay * sampleRate, decay);
+		auto delayNode = std::make_unique<ma_delay_node>();
+
+		if (ma_delay_node_init(ma_engine_get_node_graph(&g_engine), &delayConfig, nullptr, delayNode.get()))
+			std::println(stderr, "Failed to initialize delay node");
+
+		ma_node_attach_output_bus(&sound, 0, delayNode.get(), 0);
+		ma_node_attach_output_bus(delayNode.get(), 0, ma_engine_get_endpoint(&g_engine), 0);
+
+		delayNodes->push_back(std::move(delayNode));
+	}
+};
+
+static std::expected<void, std::string> play_clip(const std::filesystem::path& sound_path, const std::filesystem::path& script_path, int timeout) {
+	ma_sound sound;
+
+	ma_uint64 cursor;
+	ma_uint64 length;
+
+	auto delayNodes = std::vector<std::unique_ptr<ma_delay_node>>();
+
+	if (ma_sound_init_from_file(&g_engine, sound_path.string().c_str(), 0, nullptr, nullptr, &sound))
+		return std::unexpected("Failed to initialize");
+
+	if (ma_sound_get_length_in_pcm_frames(&sound, &length))
+		return std::unexpected("Failed to get length");
+
+	auto channels = ma_engine_get_channels(&g_engine);
+	auto sampleRate = ma_engine_get_sample_rate(&g_engine);
+
+	sol::state lua;
+
+	Context context{
+		sound, channels, sampleRate, &delayNodes,
+	};
+
+	lua.open_libraries();
+
+	lua.set("sound", context);
+	lua.new_usertype<Context>("Context", "set_pan", &Context::set_pan, "set_pitch", &Context::set_pitch, "set_volume", &Context::set_volume, "add_delay", &Context::add_delay);
+
+	if (lua.do_file(script_path.string()).valid()) {
+		sol::function onStart= lua["OnStart"];
+		sol::function onUpdate = lua["OnUpdate"];
+		sol::function onEnd = lua["OnEnd"];
+
+		ma_sound_start(&sound);
+
+		if (onStart.valid())
+			onStart.call(length);
+
+		while (ma_sound_is_playing(&sound)) {
+			ma_sound_get_cursor_in_pcm_frames(&sound, &cursor);
+
+			if (onUpdate.valid())
+				onUpdate.call(length > 0 ? static_cast<double>(cursor) / length : 0., cursor, length);
+
+			std::this_thread::sleep_for(20ms);
+		}
+
+		if (onEnd.valid())
+			onEnd.call(length);
+
+		std::this_thread::sleep_for(std::chrono::seconds(timeout));
+	}
+
+	for (auto& node : delayNodes)
+		ma_delay_node_uninit(node.get(), nullptr);
 
 	ma_sound_uninit(&sound);
 
@@ -100,80 +174,83 @@ int main(int argc, char** argv) {
 	std::println(R"(8     8 `Y88P 8   8   8 8 `Y8P)");
 	std::println();
 
-	auto input_path = args.get("input", "sounds");
 	auto random_seed = args.get("seed", time(nullptr));
 
-	auto delay_lo = args.get("delay[lo]", 60);
-	auto delay_hi = args.get("delay[hi]", 120);
+	auto sounds_path = args.get("sounds", "sounds");
+	auto scripts_path = args.get("scripts", "scripts");
 
-	auto pan_lo = args.get("pan[lo]", 0.);
-	auto pan_hi = args.get("pan[hi]", 0.);
+	auto delay_lo = args.get("delay[lo]", 1);
+	auto delay_hi = args.get("delay[hi]", 10);
 
-	auto pitch_lo = args.get("pitch[lo]", .5);
-	auto pitch_hi = args.get("pitch[hi]", 2.);
+	auto timeout = args.get("timeout", 30);
 
-	auto volume_lo = args.get("volume[lo]", 1.);
-	auto volume_hi = args.get("volume[hi]", 1.);
-
-	std::println("Input Path: \"{}\"", input_path);
+	std::println("Sounds Path: \"{}\"", sounds_path);
+	std::println("Scripts Path: \"{}\"", scripts_path);
 	std::println("Random Seed: {}", random_seed);
-	std::println("Delay Range: {}-{} second(s)", delay_lo, delay_hi);
-	std::println("Pan Range: {}-{}", pan_lo, pan_hi);
-	std::println("Pitch Range: {}-{}", pitch_lo, pitch_hi);
-	std::println("Volume Range: {}-{}", volume_lo, volume_hi);
+	std::println("Delay Range: between {} and {} second(s)", delay_lo, delay_hi);
+	std::println("Timeout: {} second(s)", timeout);
 	std::println();
 
-	auto clip_paths = std::filesystem::directory_iterator(input_path)
+	auto clip_paths = std::filesystem::directory_iterator(sounds_path)
 		| std::views::filter([](const auto& e) { return e.is_regular_file(); })
 		| std::views::transform([](const auto& e) { return e.path(); })
 		| std::ranges::to<std::vector<std::filesystem::path>>();
 
 	if (clip_paths.empty()) {
-		std::println(stderr, "No sounds available. Exiting...");
+		std::println(stderr, "No sounds found. Exiting...");
 		return 1;
 	}
 
-	std::println("Found {} files:", clip_paths.size());
+	std::println("{} sound(s) found", clip_paths.size());
 
-	for (const auto& c : clip_paths)
-		std::println(" - {}", c.string());
+	auto script_paths = std::filesystem::directory_iterator(scripts_path)
+		| std::views::filter([](const auto& e) { return e.is_regular_file(); })
+		| std::views::transform([](const auto& e) { return e.path(); })
+		| std::ranges::to<std::vector<std::filesystem::path>>();
 
+	if (script_paths.empty()) {
+		std::println(stderr, "No scripts found. Exiting...");
+		return 1;
+	}
+
+	std::println("{} script(s) found", script_paths.size());
+
+	if (ma_engine_init(nullptr, &g_engine)) {
+		std::println(stderr, "Failed to initialize audio engine");
+		return 1;
+	}
+
+	std::println();
+	std::println("Starting loop...");
 	std::println();
 
 	std::mt19937 rng(random_seed);
 
 	std::uniform_int_distribution random_delay(delay_lo, delay_hi);
-	std::uniform_real_distribution random_pan(pan_lo, pan_hi);
-	std::uniform_real_distribution random_pitch(pitch_lo, pitch_hi);
-	std::uniform_real_distribution random_volume(volume_lo, volume_hi);
 	std::uniform_int_distribution<size_t> random_clip(0, clip_paths.size() - 1);
+	std::uniform_int_distribution<size_t> random_script(0, script_paths.size() - 1);
 
-	ma_engine engine;
-
-	if (ma_engine_init(nullptr, &engine)) {
-		std::println(stderr, "Failed to initialize audio engine");
-		return 1;
-	}
-
-	std::println("Starting loop...");
-	std::println();
+	std::vector<std::future<void>> live_clips;
 
 	while (true) {
-		std::this_thread::sleep_for(std::chrono::duration<double>(random_delay(rng)));
+		std::this_thread::sleep_for(std::chrono::seconds(random_delay(rng)));
 
-		Clip clip{
-			clip_paths.at(random_clip(rng)),
+		std::erase_if(live_clips, [](auto& f) {
+			return f.wait_for(0s) == std::future_status::ready;
+		});
 
-			random_pan(rng),
-			random_pitch(rng),
-			random_volume(rng),
-		};
+		auto& sound_path = clip_paths.at(random_clip(rng));
+		auto& script_path = script_paths.at(random_script(rng));
 
-		std::println("Playing \"{}\"... (pan={} pitch={}, volume={})", clip.path.string(), clip.pan, clip.pitch, clip.volume);
+		live_clips.push_back(std::async(std::launch::async, [sound_path, script_path, timeout] {
+			std::println("Playing clip \"{}\" with \"{}\"...", sound_path.string(), script_path.string());
 
-		if (auto r = play_clip(engine, clip); !r)
-			std::println(stderr, "Error while playing sound: {}", r.error());
+			if (auto r = play_clip(sound_path, script_path, timeout); !r)
+				std::println(stderr, "Error while playing sound: {}", r.error());
+		}));
 	}
+
+	ma_engine_uninit(&g_engine);
 
 	return 0;
 }
