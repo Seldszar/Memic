@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/Seldszar/Memic/compare/v1.0.0...v2.0.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* lua scripts
+
+### Features
+
+* lua scripts ([c882734](https://github.com/Seldszar/Memic/commit/c882734e66323be2561657e44738d2ac998047ed))
+
 ## 1.0.0 (2026-11-27)
 
 
