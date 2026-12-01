@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/Seldszar/Memic/compare/v2.0.0...v2.0.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* ignore empty folder & sound reference ([7541319](https://github.com/Seldszar/Memic/commit/7541319eb8e2a1abbe2d5594213ae53d1cc6da48))
+
 ## [2.0.0](https://github.com/Seldszar/Memic/compare/v1.0.0...v2.0.0) (2026-11-29)
 
 
