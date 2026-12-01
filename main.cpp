@@ -71,23 +71,23 @@ struct Args {
 };
 
 struct Context {
-	ma_sound sound;
+	ma_sound *sound;
 
 	ma_uint32 channels;
 	ma_uint32 sampleRate;
 
 	std::vector<std::unique_ptr<ma_delay_node>>* delayNodes;
 
-	void set_pan(float value) {
-		ma_sound_set_pan(&sound, value);
+	void set_pan(float value) const {
+		ma_sound_set_pan(sound, value);
 	}
 
-	void set_pitch(float value) {
-		ma_sound_set_pitch(&sound, value);
+	void set_pitch(float value) const {
+		ma_sound_set_pitch(sound, value);
 	}
 
-	void set_volume(float value) {
-		ma_sound_set_volume(&sound, value);
+	void set_volume(float value) const {
+		ma_sound_set_volume(sound, value);
 	}
 
 	void add_delay(float delay, float decay) {
@@ -104,7 +104,18 @@ struct Context {
 	}
 };
 
-static std::expected<void, std::string> play_clip(const std::filesystem::path& sound_path, const std::filesystem::path& script_path, int timeout) {
+static std::vector<std::filesystem::path> filter_by_extension(const std::filesystem::path& root, std::initializer_list<std::string_view> exts) {
+	if (!std::filesystem::is_directory(root))
+		return {};
+
+	return std::filesystem::recursive_directory_iterator(root)
+		| std::views::filter([](const auto& e) { return e.is_regular_file(); })
+		| std::views::filter([exts](const auto& e) { return std::ranges::contains(exts, e.path().extension().string()); })
+		| std::views::transform([](const auto& e) { return e.path(); })
+		| std::ranges::to<std::vector<std::filesystem::path>>();
+}
+
+static std::expected<void, std::string> play_clip(std::filesystem::path sound_path, std::optional<std::filesystem::path> script_path, int timeout) {
 	ma_sound sound;
 
 	ma_uint64 cursor;
@@ -124,7 +135,7 @@ static std::expected<void, std::string> play_clip(const std::filesystem::path& s
 	sol::state lua;
 
 	Context context{
-		sound, channels, sampleRate, &delayNodes,
+		&sound, channels, sampleRate, &delayNodes,
 	};
 
 	lua.open_libraries();
@@ -132,7 +143,11 @@ static std::expected<void, std::string> play_clip(const std::filesystem::path& s
 	lua.set("sound", context);
 	lua.new_usertype<Context>("Context", "set_pan", &Context::set_pan, "set_pitch", &Context::set_pitch, "set_volume", &Context::set_volume, "add_delay", &Context::add_delay);
 
-	if (lua.do_file(script_path.string()).valid()) {
+	auto result = script_path.has_value()
+		? lua.do_file(script_path.value().string())
+		: lua.do_string("");
+
+	if (result.valid()) {
 		sol::function onBegin = lua["OnBegin"];
 		sol::function onUpdate = lua["OnUpdate"];
 		sol::function onEnd = lua["OnEnd"];
@@ -179,8 +194,8 @@ int main(int argc, char** argv) {
 	auto sounds_path = args.get("sounds", "sounds");
 	auto scripts_path = args.get("scripts", "scripts");
 
-	auto delay_lo = args.get("delay[lo]", 1);
-	auto delay_hi = args.get("delay[hi]", 10);
+	auto delay_lo = args.get("delay[lo]", 300);
+	auto delay_hi = args.get("delay[hi]", 600);
 
 	auto timeout = args.get("timeout", 30);
 
@@ -191,32 +206,20 @@ int main(int argc, char** argv) {
 	std::println("Timeout: {} second(s)", timeout);
 	std::println();
 
-	auto clip_paths = std::filesystem::directory_iterator(sounds_path)
-		| std::views::filter([](const auto& e) { return e.is_regular_file(); })
-		| std::views::transform([](const auto& e) { return e.path(); })
-		| std::ranges::to<std::vector<std::filesystem::path>>();
-
-	if (clip_paths.empty()) {
-		std::println(stderr, "No sounds found. Exiting...");
-		return 1;
-	}
-
-	std::println("{} sound(s) found", clip_paths.size());
-
-	auto script_paths = std::filesystem::directory_iterator(scripts_path)
-		| std::views::filter([](const auto& e) { return e.is_regular_file(); })
-		| std::views::transform([](const auto& e) { return e.path(); })
-		| std::ranges::to<std::vector<std::filesystem::path>>();
-
-	if (script_paths.empty()) {
-		std::println(stderr, "No scripts found. Exiting...");
-		return 1;
-	}
-
-	std::println("{} script(s) found", script_paths.size());
-
 	if (ma_engine_init(nullptr, &g_engine)) {
 		std::println(stderr, "Failed to initialize audio engine");
+		return 1;
+	}
+
+	auto sound_paths = filter_by_extension(sounds_path, { ".flac", ".mp3", ".wav" });
+	auto script_paths = filter_by_extension(scripts_path, { ".lua" });
+
+	std::println("{} sound(s) found", sound_paths.size());
+	std::println("{} script(s) found", script_paths.size());
+	std::println();
+
+	if (sound_paths.empty()) {
+		std::println(stderr, "No sounds found. Exiting...");
 		return 1;
 	}
 
@@ -227,7 +230,7 @@ int main(int argc, char** argv) {
 	std::mt19937 rng(random_seed);
 
 	std::uniform_int_distribution random_delay(delay_lo, delay_hi);
-	std::uniform_int_distribution<size_t> random_clip(0, clip_paths.size() - 1);
+	std::uniform_int_distribution<size_t> random_sound(0, sound_paths.size() - 1);
 	std::uniform_int_distribution<size_t> random_script(0, script_paths.size() - 1);
 
 	std::vector<std::future<void>> live_clips;
@@ -239,11 +242,17 @@ int main(int argc, char** argv) {
 			return f.wait_for(0s) == std::future_status::ready;
 		});
 
-		auto& sound_path = clip_paths.at(random_clip(rng));
-		auto& script_path = script_paths.at(random_script(rng));
+		std::filesystem::path sound_path;
+		std::optional<std::filesystem::path> script_path;
+
+		if (sound_paths.size() > 0)
+			sound_path = sound_paths.at(random_sound(rng));
+
+		if (script_paths.size() > 0)
+			script_path = script_paths.at(random_script(rng));
 
 		live_clips.push_back(std::async(std::launch::async, [sound_path, script_path, timeout] {
-			std::println("Playing clip \"{}\" with \"{}\"...", sound_path.string(), script_path.string());
+			std::println("Playing clip \"{}\" with \"{}\"...", sound_path.string(), script_path.value_or("<default>").string());
 
 			if (auto r = play_clip(sound_path, script_path, timeout); !r)
 				std::println(stderr, "Error while playing sound: {}", r.error());
